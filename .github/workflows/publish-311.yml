@@ -1,0 +1,49 @@
+name: Publish verified Gran Bordello 3.1.0 APKs
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-311
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Reconstruct and publish exact signed APK bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+          PACKAGES: '[{"delta":"GranBordelloMOBILE-3.1.0-publication-delta.zip","sha256":"f1c388f2f4b57b556bfc774bcee0088414de1b83ed675e1431aafe760eff0dc6","target":"80ae0cf6ec3210b6f8c4e35f3a765b8040e2446d5a583cbc01bf0186cdf16e91","name":"GranBordelloMOBILE-3.1.0.apk","bytes":1844590768},{"delta":"GranBordelloMOBILE-OldDevice-3.1.0-publication-delta.zip","sha256":"6e8682ad5832ce53c839d8cf4ff31180a222446c6e02f51db13f7fddb4b58318","target":"17a002a6242debecef3a46eb1cf5ef81b4dc26463ee31af8fe094ba060fbba93","name":"GranBordelloMOBILE-OldDevice-3.1.0.apk","bytes":1856700344}]'
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,os,pathlib,shutil,subprocess,zipfile
+          cfg=json.loads(os.environ['PACKAGES'])
+          def sha(path):
+           with open(path,'rb')as f:return hashlib.file_digest(f,'sha256').hexdigest()
+          for p in cfg:
+           subprocess.run(['gh','release','download','v3.1.0','--repo',os.environ['GH_REPO'],'--pattern',p['delta']],check=True)
+           assert sha(p['delta'])==p['sha256']
+           with zipfile.ZipFile(p['delta'])as z:
+            assert set(z.namelist())=={'segments.json','literals.bin'}
+            m=json.loads(z.read('segments.json'))
+            assert m['newSha256']==p['target'] and m['bytes']==p['bytes'] and m['name']==p['name']
+            assert m['oldUrl'].startswith('https://github.com/FuckthesystemFTS/GranBordelloMOBILE/releases/download/v3.0.10/')
+            with z.open('literals.bin')as a,open('literals.bin','wb')as b:shutil.copyfileobj(a,b)
+           subprocess.run(['curl','-fLsS','--retry','4',m['oldUrl'],'-o','previous.apk'],check=True)
+           assert sha('previous.apk')==m['oldSha256']
+           with open('previous.apk','rb')as old,open('literals.bin','rb')as new,open(p['name'],'wb')as out:
+            for part in m['segments']:
+             assert part['source']in('old','new')
+             source=old if part['source']=='old'else new
+             start,left=part['start'],part['length']
+             assert isinstance(start,int)and isinstance(left,int)and start>=0 and left>0 and start+left<=os.fstat(source.fileno()).st_size
+             source.seek(start)
+             while left:
+              data=source.read(min(left,1048576));assert data;out.write(data);left-=len(data)
+           assert pathlib.Path(p['name']).stat().st_size==p['bytes']and sha(p['name'])==p['target']
+           subprocess.run(['gh','release','upload','v3.1.0',p['name'],'--repo',os.environ['GH_REPO'],'--clobber'],check=True)
+           for name in ['previous.apk','literals.bin',p['delta'],p['name']]:pathlib.Path(name).unlink()
+           print('PASS exact signed APK published in draft:',p['name'],flush=True)
+          PY
