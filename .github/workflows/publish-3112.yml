@@ -15,7 +15,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
-          PACKAGES: '[{"delta":"GranBordelloMOBILE-3.1.2-publication-delta.zip","sha256":"5137660b9cd602e970177e0ceef4a0184b6058a75b00717f2330dfb3576304b1","target":"4685d94ecd90dca6d911d35acc3e175fa2d18c159de68ea2c58f7cb84dc1fc8b","name":"GranBordelloMOBILE-3.1.2.apk","bytes":1844650033},{"delta":"GranBordelloMOBILE-OldDevice-3.1.2-publication-delta.zip","sha256":"3f261c4bdcf5d1ab7cff186c38c898b7bffe54fd7e87f2f9397454f2d4ead8bb","target":"136c09c865f5422438d19935f3ed8fe82fb57a2d78a2c06ec8573e5d880141ca","name":"GranBordelloMOBILE-OldDevice-3.1.2.apk","bytes":1856776129}]'
+          PACKAGES: '[{"delta":"GranBordelloMOBILE-3.1.2-publication-delta.zip","sha256":"f474c2ce4fd5b67d9f5e649336a3d0d29e094c9416b096db99b8c30c09193e83","target":"9ffbc3f4ac0cf9077af508d65ca9d5f80623e6e1bae53850f3ab6856ff2bb750","name":"GranBordelloMOBILE-3.1.2.apk","bytes":1844650441},{"delta":"GranBordelloMOBILE-OldDevice-3.1.2-publication-delta.zip","sha256":"5273d25192556ef82ce7d4ac07064f3d077f380686b6783635626571e94409fa","target":"3e5a9119b3899cafa897b465bc50a42adb1bf1b2d77e896da5cc1d4a8d61b381","name":"GranBordelloMOBILE-OldDevice-3.1.2.apk","bytes":1856776417}]'
         run: |
           python3 - <<'PY'
           import hashlib,json,os,pathlib,shutil,subprocess,zipfile
