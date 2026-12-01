@@ -11,7 +11,7 @@ jobs:
       - name: Fetch previous signed APK and verified delta
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE-OldDevice
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
         run: |
           gh release download v3.1.4 --pattern GranBordelloMOBILE-OldDevice-3.1.4.apk
           gh release download v3.1.5 --pattern GranBordelloMOBILE-OldDevice-3.1.4-to-3.1.5.delta.zip
@@ -51,5 +51,5 @@ jobs:
       - name: Upload verified APK to draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE-OldDevice
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
         run: gh release upload v3.1.5 GranBordelloMOBILE-OldDevice-3.1.5.apk --clobber
