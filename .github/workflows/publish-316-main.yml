@@ -1,0 +1,55 @@
+name: Publish signed Gran Bordello 3.1.6 main APK
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Fetch signed previous APK and verified delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: |
+          gh release download v3.1.5 --pattern GranBordelloMOBILE-3.1.5.apk
+          gh release download v3.1.6 --pattern GranBordelloMOBILE-3.1.5-to-3.1.6.delta.zip
+      - name: Reconstruct and verify signed APK
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          old=pathlib.Path('GranBordelloMOBILE-3.1.5.apk')
+          delta=pathlib.Path('GranBordelloMOBILE-3.1.5-to-3.1.6.delta.zip')
+          target=pathlib.Path('GranBordelloMOBILE-3.1.6.apk')
+          def sha(path):
+            with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+          assert sha(old)=='1ca449aa6eb9b5c9d0ff2f1eaa76f18320cd3a7805077d01bcb8b7b94bc2bc06'
+          assert sha(delta)=='837f0cc37b38ca01218b4efd4377964acbb7b45df5fa16fcd17e193de5358a52'
+          with zipfile.ZipFile(delta) as z:
+            assert set(z.namelist())=={'segments.json','literals.bin'}
+            m=json.loads(z.read('segments.json'))
+            assert m['oldSha256']==sha(old)
+            assert m['newSha256']=='76b3c49c74e0ffa67e282c1cd7488cca7e4aa9cb68406b039dc90f63ed7562a2'
+            assert m['bytes']==1844970449
+            literals=pathlib.Path('literals.bin')
+            with z.open('literals.bin') as src,literals.open('wb') as dst:
+              while chunk:=src.read(1048576):dst.write(chunk)
+          with old.open('rb') as before,literals.open('rb') as after,target.open('wb') as out:
+            for item in m['segments']:
+              assert item['source'] in ('old','new')
+              stream=before if item['source']=='old' else after
+              start,left=item['start'],item['length']
+              assert isinstance(start,int) and isinstance(left,int) and start>=0 and left>0
+              stream.seek(start)
+              while left:
+                chunk=stream.read(min(left,1048576));assert chunk
+                out.write(chunk);left-=len(chunk)
+          assert target.stat().st_size==m['bytes'] and sha(target)==m['newSha256']
+          print('PASS byte-exact signed APK reconstruction')
+          PY
+      - name: Upload verified APK to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: gh release upload v3.1.6 GranBordelloMOBILE-3.1.6.apk --clobber
