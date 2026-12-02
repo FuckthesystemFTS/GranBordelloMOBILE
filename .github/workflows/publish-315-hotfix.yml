@@ -1,0 +1,55 @@
+name: Publish verified Gran Bordello 3.1.5 Windows hotfix
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Fetch previous signed APK and verified delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: |
+          gh release download v3.1.5 --pattern Patch-PS2-GT3-v3.1.5-los-bordellos-online.exe
+          gh release download v3.1.5 --pattern Patch-PS2-GT3-v3.1.5-hotfix1.delta.zip
+      - name: Reconstruct and verify signed APK
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          old=pathlib.Path('Patch-PS2-GT3-v3.1.5-los-bordellos-online.exe')
+          delta=pathlib.Path('Patch-PS2-GT3-v3.1.5-hotfix1.delta.zip')
+          target=pathlib.Path('Patch-PS2-GT3-v3.1.5-hotfix1.exe')
+          def sha(path):
+            with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+          assert sha(old)=='9fefb30b06f90c559c4fdb48b56e3539c106031617e117cec51dfc69e235a10e'
+          assert sha(delta)=='16ffae59ce90a7c9e670251596653b9bbc87eec6427008ad089cb7c88a725f1c'
+          with zipfile.ZipFile(delta) as z:
+            assert set(z.namelist())=={'segments.json','literals.bin'}
+            m=json.loads(z.read('segments.json'))
+            assert m['oldSha256']==sha(old)
+            assert m['newSha256']=='1f9e6aec4c6f49fd9882a2a9159970fb663db70387855b58e9619052bb7be957'
+            assert m['bytes']==210815210
+            literals=pathlib.Path('literals.bin')
+            with z.open('literals.bin') as src,literals.open('wb') as dst:
+              while chunk:=src.read(1048576):dst.write(chunk)
+          with old.open('rb') as before,literals.open('rb') as after,target.open('wb') as out:
+            for item in m['segments']:
+              assert item['source'] in ('old','new')
+              stream=before if item['source']=='old' else after
+              start,left=item['start'],item['length']
+              assert isinstance(start,int) and isinstance(left,int) and start>=0 and left>0
+              stream.seek(start)
+              while left:
+                chunk=stream.read(min(left,1048576));assert chunk
+                out.write(chunk);left-=len(chunk)
+          assert target.stat().st_size==m['bytes'] and sha(target)==m['newSha256']
+          print('PASS byte-exact signed APK reconstruction')
+          PY
+      - name: Upload verified APK to draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: gh release upload v3.1.5 Patch-PS2-GT3-v3.1.5-hotfix1.exe --clobber
