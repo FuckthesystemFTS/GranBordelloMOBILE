@@ -1,0 +1,70 @@
+name: Verify standard Android update from 3.1.9 to 3.1.11
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  reconstruct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: standard
+            stem: GranBordelloMOBILE
+            old_sha: 4cb649ff7984264d73c13f3226bd3ede5d86fa5c0dbba5972677edc3fa270a16
+            new_sha: 86772fb57accc88950112a0ae19f1046d4b7577cbe98030fe9586b4dddd21dff
+            delta_sha: a4d88f47179cfaa724212c671172c3291945103feed7172a3f206a77614f01d8
+            new_size: 1845008441
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      STEM: ${{ matrix.stem }}
+      OLD_SHA: ${{ matrix.old_sha }}
+      NEW_SHA: ${{ matrix.new_sha }}
+      DELTA_SHA: ${{ matrix.delta_sha }}
+      NEW_SIZE: ${{ matrix.new_size }}
+    steps:
+      - name: Fetch the official baseline and draft patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = FuckthesystemFTS/GranBordelloMOBILE
+          test "$(gh release view v3.1.11 --json isDraft --jq .isDraft)" = true
+          gh release download v3.1.9 --pattern "$STEM-3.1.9.apk"
+          gh release download v3.1.11 --pattern "$STEM-3.1.9-to-3.1.11.delta.zip"
+      - name: Reconstruct and verify the exact locally signed APK
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil, zipfile
+          stem=os.environ['STEM']
+          old=pathlib.Path(stem+'-3.1.9.apk')
+          delta=pathlib.Path(stem+'-3.1.9-to-3.1.11.delta.zip')
+          target=pathlib.Path(stem+'-3.1.11.apk')
+          n=int(os.environ['NEW_SIZE']); assert 0<n<2_000_000_000
+          def sha(p):
+              with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          assert sha(old)==os.environ['OLD_SHA'] and sha(delta)==os.environ['DELTA_SHA']
+          literal=pathlib.Path('literals.bin')
+          with zipfile.ZipFile(delta) as z:
+              assert sorted(z.namelist())==['literals.bin','segments.json']
+              assert z.getinfo('segments.json').file_size<=32_000_000
+              assert z.getinfo('literals.bin').file_size<=n
+              m=json.loads(z.read('segments.json'))
+              assert m['oldSha256']==os.environ['OLD_SHA'] and m['newSha256']==os.environ['NEW_SHA'] and m['bytes']==n
+              with z.open('literals.bin') as src, literal.open('xb') as out: shutil.copyfileobj(src,out,1<<20)
+          written=0; sizes={'old':old.stat().st_size,'new':literal.stat().st_size}
+          with old.open('rb') as a, literal.open('rb') as b, target.open('xb') as out:
+              for item in m['segments']:
+                  source=item['source']; start=item['start']; count=item['length']
+                  assert source in sizes and type(start) is int and type(count) is int
+                  assert 0<=start and 0<count and start+count<=sizes[source] and written+count<=n
+                  f=a if source=='old' else b; f.seek(start); written+=count
+                  while count:
+                      chunk=f.read(min(1<<20,count)); assert chunk
+                      out.write(chunk); count-=len(chunk)
+          assert written==n and target.stat().st_size==n and sha(target)==os.environ['NEW_SHA']
+          print('PASS byte-exact signed APK reconstruction')
+          PY
