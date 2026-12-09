@@ -1,55 +1,88 @@
-name: Publish signed Gran Bordello 3.1.9 main APK
+name: Reconstruct Gran Bordello 3.1.10 packages in draft
 on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency: gran-bordello-3110-reconstruction
 jobs:
-  publish:
+  verify-and-stage:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - stem: GranBordelloMOBILE
+            base: 4cb649ff7984264d73c13f3226bd3ede5d86fa5c0dbba5972677edc3fa270a16
+            delta: 3c314a69da0dd7aebe36c45f769eeb9ed8d4dadad8da999b775d80fd7f5d3573
+            target: 6e27b9681f9f2640825e68ca6ecdfe5c6b1ea642652897e6f75764aa4a40c202
+            size: 1844988033
+          - stem: GranBordelloMOBILE-OldDevice
+            base: e0973b4c959bacba44d5feaad09c7a70c7c7a25b1d411af6af78446e97ec747f
+            delta: af2b55df1cf46f86aada31f69350137e83f54ad065bcd2f68599c9ec7a8d7dc2
+            target: d21ed6c832d00fd4fc8de01a252d242b2a1ee42cd7912b431f2a7f71ac6e415c
+            size: 1857283221
+          - stem: Windows
+            base: efefcff69aad74c50f725040b8835ab6dc85fb88c711073efdff84a44d3ecb6a
+            delta: 8df0e2672cbef762b379a107c0649f7662bd4ebc2cdd0e70804bb7c7fb83c44a
+            target: 8bf95aff3f9c523416a8f09e612ac9c27d7e8e53459466b54dc66fbb6d386dd1
+            size: 210829354
+    env:
+      GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+      STEM: ${{ matrix.stem }}
+      BASE_SHA: ${{ matrix.base }}
+      DELTA_SHA: ${{ matrix.delta }}
+      TARGET_SHA: ${{ matrix.target }}
+      SIZE: ${{ matrix.size }}
     steps:
-      - name: Fetch signed previous APK and verified delta
+      - name: Fetch signed baseline and verified delta
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
         run: |
-          gh release download v3.1.8 --pattern GranBordelloMOBILE-3.1.8.apk
-          gh release download v3.1.9 --pattern GranBordelloMOBILE-3.1.8-to-3.1.9.delta.zip
-      - name: Reconstruct and verify signed APK
+          test "$(gh api "repos/$GH_REPO/releases/475383505" --jq '.draft and (.tag_name == "v3.1.10")')" = true
+          if [ "$STEM" = Windows ]; then
+            base=Patch-PS2-GT3-v3.1.9.exe
+            delta=windows-3110-reconstruction-only.zip
+            output=Patch-PS2-GT3-v3.1.10.exe
+          else
+            base="$STEM-3.1.9.apk"
+            delta="$STEM-3.1.9-to-3.1.10.delta.zip"
+            output="$STEM-3.1.10.apk"
+          fi
+          printf 'BASE_FILE=%s\nDELTA_FILE=%s\nOUTPUT_FILE=%s\n' "$base" "$delta" "$output" >> "$GITHUB_ENV"
+          gh release download v3.1.9 --pattern "$base"
+          gh release download v3.1.10 --pattern "$delta"
+      - name: Reconstruct and verify the original signed bytes
         run: |
           python3 - <<'PY'
-          import hashlib,json,pathlib,zipfile
-          old=pathlib.Path('GranBordelloMOBILE-3.1.8.apk')
-          delta=pathlib.Path('GranBordelloMOBILE-3.1.8-to-3.1.9.delta.zip')
-          target=pathlib.Path('GranBordelloMOBILE-3.1.9.apk')
+          import hashlib,json,os,pathlib,zipfile
+          old,delta,dest=map(pathlib.Path,(os.environ['BASE_FILE'],os.environ['DELTA_FILE'],os.environ['OUTPUT_FILE']))
           def sha(path):
-            with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
-          assert sha(old)=='bb7e9b20400fa51c9ee1ca64a1087a5607f3ace5c4907feb8d9ddacb1a4511e0'
-          assert sha(delta)=='62c4d0eccf9675d673617a407d5eaf2c0a46d47e7843e84c5875adc683b9f0e3'
+            with path.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
+          assert sha(old)==os.environ['BASE_SHA'] and sha(delta)==os.environ['DELTA_SHA']
           with zipfile.ZipFile(delta) as z:
-            assert set(z.namelist())=={'segments.json','literals.bin'}
+            assert sorted(z.namelist())==['literals.bin','segments.json']
             m=json.loads(z.read('segments.json'))
-            assert m['oldSha256']==sha(old)
-            assert m['newSha256']=='4cb649ff7984264d73c13f3226bd3ede5d86fa5c0dbba5972677edc3fa270a16'
-            assert m['bytes']==1844980329
-            literals=pathlib.Path('literals.bin')
-            with z.open('literals.bin') as src,literals.open('wb') as dst:
-              while chunk:=src.read(1048576):dst.write(chunk)
-          with old.open('rb') as before,literals.open('rb') as after,target.open('wb') as out:
-            for item in m['segments']:
-              assert item['source'] in ('old','new')
-              stream=before if item['source']=='old' else after
-              start,left=item['start'],item['length']
-              assert isinstance(start,int) and isinstance(left,int) and start>=0 and left>0
-              stream.seek(start)
-              while left:
-                chunk=stream.read(min(left,1048576));assert chunk
-                out.write(chunk);left-=len(chunk)
-          assert target.stat().st_size==m['bytes'] and sha(target)==m['newSha256']
-          print('PASS byte-exact signed APK reconstruction')
+            assert m['oldSha256']==os.environ['BASE_SHA'] and m['newSha256']==os.environ['TARGET_SHA']
+            assert m['bytes']==int(os.environ['SIZE'])
+            assert sum(s['length'] for s in m['segments'])==m['bytes']
+            with z.open('literals.bin') as lit,old.open('rb') as base,dest.open('xb') as out:
+              for s in m['segments']:
+                assert s['source'] in ('old','new') and type(s['start']) is int and s['start']>=0
+                n=s['length'];assert type(n) is int and n>0
+                src=base if s['source']=='old' else lit;src.seek(s['start'])
+                while n:
+                  chunk=src.read(min(n,4*1024*1024));assert chunk;out.write(chunk);n-=len(chunk)
+          assert dest.stat().st_size==m['bytes'] and sha(dest)==m['newSha256']
+          if dest.suffix=='.apk':
+            with zipfile.ZipFile(dest) as apk: assert apk.getinfo('AndroidManifest.xml')
+          else:
+            with dest.open('rb') as exe: assert exe.read(2)==b'MZ'
+          print('PASS: original package reproduced byte for byte')
           PY
-      - name: Upload verified APK to release
+      - name: Upload the verified APK to the same draft
         env:
           GH_TOKEN: ${{ github.token }}
-          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
-        run: gh release upload v3.1.9 GranBordelloMOBILE-3.1.9.apk --clobber
+        run: |
+          test "$(gh api "repos/$GH_REPO/releases/475383505" --jq '.draft and (.tag_name == "v3.1.10")')" = true
+          gh release upload v3.1.10 "$OUTPUT_FILE"
