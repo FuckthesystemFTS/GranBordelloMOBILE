@@ -1,0 +1,76 @@
+name: Reconstruct verified Gran Bordello 3.1.11 Windows installer
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  reconstruct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - edition: windows
+            old_sha: 9dde9354e8cb077aa7f58e0d14ad676871348610449e184495c5134511875588
+            new_sha: e145311da210404cb7da3736c711425939f36adc8a7cdffb7e6dcb609402d8c9
+            delta_sha: b52a710d14c51f8ac566a6d43fb9a7dccbf619159a61acb4318de96fde6784ef
+            new_size: 210836253
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      OLD_NAME: Patch-PS2-GT3-v3.1.10-hotfix.exe
+      NEW_NAME: Patch-PS2-GT3-v3.1.11.exe
+      DELTA_NAME: Patch-PS2-GT3-v3.1.10-hotfix-to-3.1.11.transport.delta.zip
+      OLD_SHA: ${{ matrix.old_sha }}
+      NEW_SHA: ${{ matrix.new_sha }}
+      DELTA_SHA: ${{ matrix.delta_sha }}
+      NEW_SIZE: ${{ matrix.new_size }}
+    steps:
+      - name: Fetch the official baseline and draft patch
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GH_REPO" = FuckthesystemFTS/GranBordelloMOBILE
+          test "$(gh release view v3.1.11 --json isDraft --jq .isDraft)" = true
+          gh release download v3.1.10 --pattern "$OLD_NAME"
+          gh release download v3.1.11 --pattern "$DELTA_NAME"
+      - name: Reconstruct and verify the exact verified Windows installer
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, pathlib, shutil, zipfile
+          old=pathlib.Path(os.environ['OLD_NAME'])
+          delta=pathlib.Path(os.environ['DELTA_NAME'])
+          target=pathlib.Path(os.environ['NEW_NAME'])
+          n=int(os.environ['NEW_SIZE']); assert 0<n<2_000_000_000
+          def sha(p):
+              with p.open('rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          assert sha(old)==os.environ['OLD_SHA'] and sha(delta)==os.environ['DELTA_SHA']
+          literal=pathlib.Path('literals.bin')
+          with zipfile.ZipFile(delta) as z:
+              assert sorted(z.namelist())==['literals.bin','segments.json']
+              assert z.getinfo('segments.json').file_size<=32_000_000
+              assert z.getinfo('literals.bin').file_size<=n
+              m=json.loads(z.read('segments.json'))
+              assert m['oldSha256']==os.environ['OLD_SHA'] and m['newSha256']==os.environ['NEW_SHA'] and m['bytes']==n
+              with z.open('literals.bin') as src, literal.open('xb') as out: shutil.copyfileobj(src,out,1<<20)
+          written=0; sizes={'old':old.stat().st_size,'new':literal.stat().st_size}
+          with old.open('rb') as a, literal.open('rb') as b, target.open('xb') as out:
+              for item in m['segments']:
+                  source=item['source']; start=item['start']; count=item['length']
+                  assert source in sizes and type(start) is int and type(count) is int
+                  assert 0<=start and 0<count and start+count<=sizes[source] and written+count<=n
+                  f=a if source=='old' else b; f.seek(start); written+=count
+                  while count:
+                      chunk=f.read(min(1<<20,count)); assert chunk
+                      out.write(chunk); count-=len(chunk)
+          assert written==n and target.stat().st_size==n and sha(target)==os.environ['NEW_SHA']
+          print('PASS byte-exact Windows installer reconstruction')
+          PY
+      - name: Attach the verified installer to the still-private draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(gh release view v3.1.11 --json isDraft --jq .isDraft)" = true
+          gh release upload v3.1.11 "$NEW_NAME"
