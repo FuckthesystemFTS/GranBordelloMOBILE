@@ -1,0 +1,71 @@
+name: Reconstruct exact 3.1.11 historical deltas
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: reconstruct-3111-historical-deltas
+jobs:
+  reconstruct:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+    steps:
+      - name: Fetch and verify exact inputs from the draft
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v3.1.11 --json isDraft --jq '.isDraft' | grep -Fx true
+          gh release download v3.1.11 -p 'transport-3111-differentials.zip' -p 'GranBordelloMOBILE*-3.1.10-to-3.1.11.delta.zip'
+          echo '130e4cfaac5841c06a0f678610b16a1bcdc9c0365555962264aba816250a5d8d  transport-3111-differentials.zip' | sha256sum -c
+      - name: Rebuild all five exact differential downloads
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir rebuilt
+          python3 - <<'PY'
+          import hashlib, json, pathlib, re, struct, zipfile
+          sha=lambda b:hashlib.sha256(b).hexdigest()
+          with zipfile.ZipFile('transport-3111-differentials.zip') as z:
+              catalog=json.loads(z.read('catalog.json'))
+              assert len(catalog)==5 and len({r['name'] for r in catalog})==5
+              for r in catalog:
+                  n=r['name']
+                  assert re.fullmatch(r'GranBordelloMOBILE(?:-OldDevice)?-3\.1\.[789]-to-3\.1\.11\.delta\.zip',n)
+                  assert re.fullmatch(r'GranBordelloMOBILE(?:-OldDevice)?-3\.1\.10-to-3\.1\.11\.delta\.zip',r['base'])
+                  b=pathlib.Path(r['base']).read_bytes()
+                  assert sha(b)==r['base_sha']
+                  p=z.read(n+'.transport')
+                  out=bytearray()
+                  cur=0
+                  while cur<len(p):
+                      op, x=struct.unpack_from('<BI',p,cur)
+                      cur+=5
+                      if op==0:
+                          assert cur+x<=len(p)
+                          out.extend(p[cur:cur+x]);cur+=x
+                      else:
+                          assert op==1
+                          y,=struct.unpack_from('<I',p,cur)
+                          assert x+y<=len(b)
+                          cur+=4;out.extend(b[x:x+y])
+                      assert len(out)<=r['size']
+                  assert len(out)==r['size'] and sha(out)==r['sha']
+                  pathlib.Path('rebuilt',n).write_bytes(out)
+                  print(n,len(out),sha(out))
+          PY
+      - name: Attach verified downloads to draft only
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v3.1.11 --json isDraft --jq '.isDraft' | grep -Fx true
+          for f in rebuilt/*; do
+            n="$(basename "$f")"
+            sizes=$(gh release view v3.1.11 --json assets --jq ".assets[] | select(.name == \"$n\") | .size")
+            if [[ -z "$sizes" ]]; then
+              gh release upload v3.1.11 "$f"
+            else
+              test "$sizes" = "$(stat --format=%s "$f")"
+            fi
+          done
