@@ -1,0 +1,61 @@
+name: Reconstruct verified Gran Bordello 3.1.12 Windows installer into private draft
+on:
+  workflow_dispatch:
+concurrency: reconstruct-3112-windows
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Fetch previous official installer and verified delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: |
+          set -euo pipefail
+          gh release view v3.1.12 --json isDraft --jq '.isDraft' | grep -Fx true
+          gh release download v3.1.11 --pattern Patch-PS2-GT3-v3.1.11.exe
+          gh release download v3.1.12 --pattern Windows-3.1.11-to-3.1.12.transport.zip
+      - name: Reconstruct and verify installer
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          old=pathlib.Path('Patch-PS2-GT3-v3.1.11.exe')
+          delta=pathlib.Path('Windows-3.1.11-to-3.1.12.transport.zip')
+          target=pathlib.Path('Patch-PS2-GT3-v3.1.12.exe')
+          def sha(path):
+            with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+          assert sha(old)=='e145311da210404cb7da3736c711425939f36adc8a7cdffb7e6dcb609402d8c9'
+          assert sha(delta)=='b6ca00643c85cadcb0e05b02b738f5df4c256adcea169c5f2e763236f9385b93'
+          with zipfile.ZipFile(delta) as z:
+            assert set(z.namelist())=={'segments.json','literals.bin'}
+            m=json.loads(z.read('segments.json'))
+            assert m['oldSha256']==sha(old)
+            assert m['newSha256']=='3394d534ec7051e7792b9d3badb57378695e63d502cf7b7b90f9f4df20889726'
+            assert m['bytes']==210846326
+            literals=pathlib.Path('literals.bin')
+            with z.open('literals.bin') as src,literals.open('wb') as dst:
+              while chunk:=src.read(1048576):dst.write(chunk)
+          with old.open('rb') as before,literals.open('rb') as after,target.open('wb') as out:
+            for item in m['segments']:
+              assert item['source'] in ('old','new')
+              stream=before if item['source']=='old' else after
+              start,left=item['start'],item['length']
+              assert isinstance(start,int) and isinstance(left,int) and start>=0 and left>0
+              stream.seek(start)
+              while left:
+                chunk=stream.read(min(left,1048576));assert chunk
+                out.write(chunk);left-=len(chunk)
+          assert target.stat().st_size==m['bytes'] and sha(target)==m['newSha256']
+          print('PASS byte-exact installer reconstruction')
+          PY
+      - name: Attach verified installer to private draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: |
+          set -euo pipefail
+          gh release view v3.1.12 --json isDraft --jq '.isDraft' | grep -Fx true
+          gh release upload v3.1.12 Patch-PS2-GT3-v3.1.12.exe
