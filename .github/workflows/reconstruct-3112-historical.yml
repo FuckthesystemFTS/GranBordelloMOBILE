@@ -1,0 +1,179 @@
+name: Rebuild verified Gran Bordello 3.1.12 historical Android updates
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency: reconstruct-3112-historical
+jobs:
+  delta-matrix:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        edition: [standard, old]
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+      EDITION: ${{ matrix.edition }}
+    steps:
+      - name: Fetch and verify official APKs and attach byte-exact updates
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh release view v3.1.12 --json isDraft --jq '.isDraft' | grep -Fx true
+          case "$EDITION" in
+            standard)
+              prefix=GranBordelloMOBILE
+              expected=2f75fdf6264ae715090bdf9c87528600375d0712c3beb5a66422b1327d054dc5
+              basedigests=(487b6b3019c7bfcd4a37153c98acd6d2af0d7afdb88eedaaef210b32b09bfb1f bb7e9b20400fa51c9ee1ca64a1087a5607f3ace5c4907feb8d9ddacb1a4511e0 4cb649ff7984264d73c13f3226bd3ede5d86fa5c0dbba5972677edc3fa270a16 6e27b9681f9f2640825e68ca6ecdfe5c6b1ea642652897e6f75764aa4a40c202)
+              ;;
+            old)
+              prefix=GranBordelloMOBILE-OldDevice
+              expected=b1d1282e568b4866e4c2fb51ed6adaab881bcb4cca29b99982ad9cf84bef1a15
+              basedigests=(a56e74083d1655676d7235bc132f873087eef38f9f2199a7cf95188127d91bf1 1a36b4695e758a01c45a3ef0475a04e77b3f64c70a80869811c2cb67c8e98e26 e0973b4c959bacba44d5feaad09c7a70c7c7a25b1d411af6af78446e97ec747f d21ed6c832d00fd4fc8de01a252d242b2a1ee42cd7912b431f2a7f71ac6e415c)
+              ;;
+            *) exit 1 ;;
+          esac
+          target="$prefix-3.1.12.apk"
+          gh release download v3.1.12 --pattern "$target"
+          printf '%s  %s\n' "$expected" "$target" | sha256sum -c
+          cat > make_delta.py <<'PY'
+          from pathlib import Path
+          import argparse
+          import hashlib
+          import json
+          import zipfile
+          import re
+          
+          def sha(path):
+              with path.open('rb') as stream:
+                  return hashlib.file_digest(stream, 'sha256').hexdigest()
+          
+          def entries(path):
+              with zipfile.ZipFile(path) as archive:
+                  records = sorted(archive.infolist(), key=lambda item: item.header_offset)
+                  return {item.filename: (item.header_offset, (records[i+1].header_offset if i+1 < len(records) else archive.start_dir) - item.header_offset)
+                          for i, item in enumerate(records)}
+          
+          def payloads(path):
+              # Reuse the compressed bytes even when Android packaging moved or aligned
+              # the entry. Headers/checksums are still taken from the new signed APK.
+          
+              with zipfile.ZipFile(path) as archive, path.open('rb') as raw:
+                  out={}
+                  for item in archive.infolist():
+                      raw.seek(item.header_offset)
+                      header=raw.read(30)
+                      assert len(header)==30 and header[:4]==bytes((80,75,3,4))
+                      name=int.from_bytes(header[26:28],'little')
+                      extra=int.from_bytes(header[28:30],'little')
+                      start=item.header_offset+30+name+extra
+                      out[item.filename]=(start,item.compress_size)
+                  return out
+          
+          def digest(stream, start, length):
+              stream.seek(start)
+              value = hashlib.sha256()
+              while length:
+                  data = stream.read(min(length, 1048576))
+                  assert data
+                  value.update(data)
+                  length -= len(data)
+              return value.digest()
+          
+          def build(old, new, output):
+              previous, current = entries(old), entries(new)
+              previous_payload, current_payload=payloads(old),payloads(new)
+              segments = []
+              literal = output.with_suffix('.literals')
+              with old.open('rb') as before, new.open('rb') as after, literal.open('wb') as dest:
+                  def append(source, start, length):
+                      if not length:
+                          return
+                      if source == 'new':
+                          offset = dest.tell()
+                          if offset+length>180000000: raise RuntimeError('delta refused: literal data exceeds 180 MB cap; prevent staging disk saturation')
+                          after.seek(start)
+                          left = length
+                          while left:
+                              data = after.read(min(left, 1048576))
+                              assert data
+                              dest.write(data)
+                              left -= len(data)
+                          start = offset
+                      if segments and segments[-1]['source'] == source and segments[-1]['start'] + segments[-1]['length'] == start:
+                          segments[-1]['length'] += length
+                      else:
+                          segments.append({'source': source, 'start': start, 'length': length})
+                  cursor = 0
+                  for name, (start, length) in current.items():
+                      append('new', cursor, start-cursor)
+                      match = previous.get(name)
+                      reuse = match and match[1] == length and digest(before, *match) == digest(after, start, length)
+                      if reuse:
+                          append('old',match[0],length)
+                      else:
+                          p0=previous_payload.get(name)
+                          p1=current_payload.get(name)
+                          if p0 and p1 and p0[1]==p1[1] and digest(before,*p0)==digest(after,*p1):
+                              assert start<=p1[0]<=p1[0]+p1[1]<=start+length
+                              append('new',start,p1[0]-start)
+                              append('old',*p0)
+                              append('new',p1[0]+p1[1],start+length-p1[0]-p1[1])
+                          else:
+                              append('new',start,length)
+                      cursor = start + length
+                  append('new', cursor, new.stat().st_size-cursor)
+              version = re.search(r'-(\d+\.\d+\.\d+)\.apk$', old.name)
+              if not version: raise ValueError('Base APK filename must end with -x.y.z.apk')
+              meta = {'oldUrl': 'https://github.com/FuckthesystemFTS/GranBordelloMOBILE/releases/download/v' + version[1] + '/' + old.name,
+                      'oldSha256': sha(old), 'newSha256': sha(new), 'bytes': new.stat().st_size, 'name': new.name, 'segments': segments}
+              rebuilt = hashlib.sha256()
+              with old.open('rb') as before, literal.open('rb') as after:
+                  for item in segments:
+                      stream = before if item['source'] == 'old' else after
+                      stream.seek(item['start'])
+                      left = item['length']
+                      while left:
+                          data = stream.read(min(left, 1048576))
+                          assert data
+                          rebuilt.update(data)
+                          left -= len(data)
+              assert rebuilt.hexdigest() == meta['newSha256']
+              with zipfile.ZipFile(output, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=1) as archive:
+                  archive.writestr('segments.json', json.dumps(meta))
+                  archive.write(literal, 'literals.bin')
+              print('PASS byte-exact signed APK reconstruction:', new.name, 'delta', output.stat().st_size, 'of', meta['bytes'], flush=True)
+              return meta
+          
+          if __name__ == '__main__':
+              parser = argparse.ArgumentParser()
+              for field in ['old', 'new', 'output']:
+                  parser.add_argument('--' + field, type=Path, required=True)
+              args = parser.parse_args()
+              meta=build(args.old, args.new, args.output)
+              old_version=re.search(r'-(\d+)\.(\d+)\.(\d+)\.apk$',args.old.name)
+              new_version=re.search(r'-(\d+\.\d+\.\d+)\.apk$',args.new.name)
+              if not old_version or not new_version:
+                  raise ValueError('Use immutable versioned APK filenames')
+              parts=[int(old_version[i]) for i in (1,2,3)]
+              feed={'fromBuild':parts[0]*10000+parts[1]*100+parts[2],
+                    'baseSha256':meta['oldSha256'],
+                    'url':'https://github.com/FuckthesystemFTS/GranBordelloMOBILE/releases/download/v'+new_version[1]+'/'+args.output.name,
+                    'bytes':args.output.stat().st_size,'sha256':sha(args.output)}
+              args.output.with_suffix('.feed.json').write_text(json.dumps(feed,indent=2)+'\n')
+          PY
+          python3 -m py_compile make_delta.py
+          for i in 0 1 2 3; do
+            ver="3.1.$((i+7))"
+            base="$prefix-$ver.apk"
+            out="$prefix-$ver-to-3.1.12.delta.zip"
+            gh release download "v$ver" --pattern "$base"
+            printf '%s  %s\n' "${basedigests[i]}" "$base" | sha256sum -c
+            python3 make_delta.py --old "$base" --new "$target" --output "$out"
+            test "$(stat -c %s "$out")" -lt 180000000
+            gh release view v3.1.12 --json isDraft --jq '.isDraft' | grep -Fx true
+            gh release upload v3.1.12 "$out"
+            rm -- "$base" "$out" "${out%.zip}.literals" "${out%.zip}.feed.json"
+          done
