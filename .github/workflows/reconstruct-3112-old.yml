@@ -1,0 +1,61 @@
+name: Reconstruct signed Gran Bordello 3.1.12 Old Device APK into private draft
+on:
+  workflow_dispatch:
+concurrency: reconstruct-3112-old
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - name: Fetch signed previous APK and verified delta
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: |
+          set -euo pipefail
+          gh release view v3.1.12 --json isDraft --jq '.isDraft' | grep -Fx true
+          gh release download v3.1.11 --pattern GranBordelloMOBILE-OldDevice-3.1.11.apk
+          gh release download v3.1.12 --pattern GranBordelloMOBILE-OldDevice-3.1.11-to-3.1.12.delta.zip
+      - name: Reconstruct and verify signed APK
+        run: |
+          python3 - <<'PY'
+          import hashlib,json,pathlib,zipfile
+          old=pathlib.Path('GranBordelloMOBILE-OldDevice-3.1.11.apk')
+          delta=pathlib.Path('GranBordelloMOBILE-OldDevice-3.1.11-to-3.1.12.delta.zip')
+          target=pathlib.Path('GranBordelloMOBILE-OldDevice-3.1.12.apk')
+          def sha(path):
+            with path.open('rb') as stream:return hashlib.file_digest(stream,'sha256').hexdigest()
+          assert sha(old)=='ae9d3e4cb41e87ed61a3986803adef0dff4c985dd5f6fca4dea7bac50b7a21c9'
+          assert sha(delta)=='6a9f1a08967a8c7589d24ea89d65ca0464d63d902c5ab90e12aaa613e36b0ab7'
+          with zipfile.ZipFile(delta) as z:
+            assert set(z.namelist())=={'segments.json','literals.bin'}
+            m=json.loads(z.read('segments.json'))
+            assert m['oldSha256']==sha(old)
+            assert m['newSha256']=='b1d1282e568b4866e4c2fb51ed6adaab881bcb4cca29b99982ad9cf84bef1a15'
+            assert m['bytes']==1857319533
+            literals=pathlib.Path('literals.bin')
+            with z.open('literals.bin') as src,literals.open('wb') as dst:
+              while chunk:=src.read(1048576):dst.write(chunk)
+          with old.open('rb') as before,literals.open('rb') as after,target.open('wb') as out:
+            for item in m['segments']:
+              assert item['source'] in ('old','new')
+              stream=before if item['source']=='old' else after
+              start,left=item['start'],item['length']
+              assert isinstance(start,int) and isinstance(left,int) and start>=0 and left>0
+              stream.seek(start)
+              while left:
+                chunk=stream.read(min(left,1048576));assert chunk
+                out.write(chunk);left-=len(chunk)
+          assert target.stat().st_size==m['bytes'] and sha(target)==m['newSha256']
+          print('PASS byte-exact signed APK reconstruction')
+          PY
+      - name: Attach verified APK to private draft only
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: FuckthesystemFTS/GranBordelloMOBILE
+        run: |
+          set -euo pipefail
+          gh release view v3.1.12 --json isDraft --jq '.isDraft' | grep -Fx true
+          gh release upload v3.1.12 GranBordelloMOBILE-OldDevice-3.1.12.apk
